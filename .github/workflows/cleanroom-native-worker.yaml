@@ -1,0 +1,105 @@
+name: Clean-room native AMD64 worker
+
+on:
+  push:
+    branches:
+      - cleanroom/native-amd64-worker-094b3b35
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cleanroom-native-worker-094b3b357746
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FROZEN_REVISION: 094b3b3577467cb77d976fb2d91d8409fceaba22
+      IMAGE: artex-cr-worker-candidate:094b3b357746
+      ARTIFACT_NAME: native-amd64-worker-candidate-094b3b357746
+    steps:
+      - name: Check out publication branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detach and verify the frozen source revision
+        run: |
+          set -euo pipefail
+          git checkout --detach "${FROZEN_REVISION}"
+          test "$(git rev-parse HEAD)" = "${FROZEN_REVISION}"
+          test -z "$(git status --porcelain)"
+          git show -s --format='source=%H tree=%T' HEAD
+
+      - name: Build the original worker Dockerfile on native AMD64
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --progress=plain \
+            --platform linux/amd64 \
+            --build-arg ARTEX_VERSION=cleanroom \
+            --file Dockerfile.worker \
+            --tag "${IMAGE}" \
+            --load \
+            .
+          docker image inspect "${IMAGE}" \
+            --format '{{.Id}}|{{.Architecture}}|{{.Os}}|{{.Size}}'
+
+      - name: Verify Frida under the campaign security candidate
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,size=134217728 \
+            --entrypoint /usr/bin/python3 \
+            "${IMAGE}" \
+            -c 'import frida, frida_tools; assert frida.__version__ == "17.23.2"; print("frida=" + frida.__version__)'
+
+      - name: Export image and provenance metadata
+        run: |
+          set -euo pipefail
+          docker image save "${IMAGE}" | gzip -1 > "${RUNNER_TEMP}/worker.tar.gz"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          archive = Path(os.environ["RUNNER_TEMP"]) / "worker.tar.gz"
+          image = os.environ["IMAGE"]
+          inspection = json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0]
+          metadata = {
+              "source_revision": os.environ["FROZEN_REVISION"],
+              "source_tree": subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(),
+              "image_reference": image,
+              "image_id": inspection["Id"],
+              "architecture": inspection["Architecture"],
+              "os": inspection["Os"],
+              "archive_name": archive.name,
+              "archive_bytes": archive.stat().st_size,
+              "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+          }
+          (Path(os.environ["RUNNER_TEMP"]) / "worker-metadata.json").write_text(
+              json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(metadata, sort_keys=True))
+          PY
+
+      - name: Upload the native worker image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: |
+            ${{ runner.temp }}/worker.tar.gz
+            ${{ runner.temp }}/worker-metadata.json
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
