@@ -77,7 +77,7 @@ func TestStoreAllocatesIsolatedTokensCorrelatesOriginAndRedactsCallbacks(t *test
 	if !ok {
 		t.Fatal("valid callback token was rejected")
 	}
-	if ev.TaskID != "101" || ev.OriginExchangeID != "ex-101" || ev.CallbackMethod != "GET" {
+	if ev.TaskID != "101" || ev.OriginExchangeID != "ex-101" || ev.OriginURL != "https://app.example.test/search?q=1" || ev.CallbackMethod != "GET" {
 		t.Fatalf("interaction = %+v", ev)
 	}
 	for _, leaked := range []string{p1.Token, "TOPSECRET", "secret-value-123456", "203.0.113.9"} {
@@ -95,7 +95,7 @@ func TestStoreAllocatesIsolatedTokensCorrelatesOriginAndRedactsCallbacks(t *test
 		t.Fatalf("task 101 interactions = %+v", got)
 	}
 	sigs := st.OriginSignals([]int64{101})
-	if len(sigs) != 1 || sigs[0].OriginExchangeID != "ex-101" || sigs[0].Count != 1 {
+	if len(sigs) != 1 || sigs[0].OriginExchangeID != "ex-101" || sigs[0].OriginURL != "https://app.example.test/search?q=1" || sigs[0].Count != 1 {
 		t.Fatalf("task 101 origin signals = %+v", sigs)
 	}
 	if got := st.OriginSignals([]int64{202}); len(got) != 0 {

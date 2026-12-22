@@ -103,6 +103,7 @@ type Probe struct {
 	CallbackURL      string    `json:"callback_url"`
 	CreatedAt        time.Time `json:"created_at"`
 	OriginExchangeID string    `json:"origin_exchange_id,omitempty"`
+	OriginURL        string    `json:"origin_url,omitempty"`
 	OriginHost       string    `json:"origin_host,omitempty"`
 	OriginMethod     string    `json:"origin_method,omitempty"`
 	OriginTemplate   string    `json:"origin_template,omitempty"`
@@ -117,6 +118,7 @@ type Interaction struct {
 	ProbeLabel       string    `json:"label"`
 	IntentID         int64     `json:"intent_id,omitempty"`
 	OriginExchangeID string    `json:"origin_exchange_id,omitempty"`
+	OriginURL        string    `json:"origin_url,omitempty"`
 	OriginHost       string    `json:"origin_host,omitempty"`
 	OriginMethod     string    `json:"origin_method,omitempty"`
 	OriginTemplate   string    `json:"origin_template,omitempty"`
@@ -131,6 +133,7 @@ type Interaction struct {
 type OriginSignal struct {
 	TaskID           string
 	OriginExchangeID string
+	OriginURL        string
 	OriginHost       string
 	OriginMethod     string
 	OriginTemplate   string
@@ -351,12 +354,14 @@ func (s *Store) IndexOutgoing(taskID, exchangeID, method, rawURL, host, template
 			continue
 		}
 		st.probe.OriginExchangeID = exchangeID
+		st.probe.OriginURL = rawURL
 		st.probe.OriginHost = host
 		st.probe.OriginMethod = strings.ToUpper(strings.TrimSpace(method))
 		st.probe.OriginTemplate = template
 		for i := range st.interactions {
 			if st.interactions[i].OriginExchangeID == "" {
 				st.interactions[i].OriginExchangeID = st.probe.OriginExchangeID
+				st.interactions[i].OriginURL = st.probe.OriginURL
 				st.interactions[i].OriginHost = st.probe.OriginHost
 				st.interactions[i].OriginMethod = st.probe.OriginMethod
 				st.interactions[i].OriginTemplate = st.probe.OriginTemplate
@@ -396,6 +401,7 @@ func (s *Store) RecordCallback(token, method, rawPath, remoteAddr string) (Inter
 		ProbeLabel:       st.probe.Label,
 		IntentID:         st.probe.IntentID,
 		OriginExchangeID: st.probe.OriginExchangeID,
+		OriginURL:        st.probe.OriginURL,
 		OriginHost:       st.probe.OriginHost,
 		OriginMethod:     st.probe.OriginMethod,
 		OriginTemplate:   st.probe.OriginTemplate,
@@ -471,10 +477,13 @@ func (s *Store) OriginSignals(taskIDs []int64) []OriginSignal {
 				g = &group{
 					sig: OriginSignal{
 						TaskID: tid, OriginExchangeID: originID,
-						OriginHost: ev.OriginHost, OriginMethod: ev.OriginMethod, OriginTemplate: ev.OriginTemplate,
+						OriginURL: ev.OriginURL, OriginHost: ev.OriginHost, OriginMethod: ev.OriginMethod, OriginTemplate: ev.OriginTemplate,
 						FirstAt: ev.At, LastAt: ev.At,
 					},
 					label: map[string]bool{},
+				}
+				if g.sig.OriginURL == "" {
+					g.sig.OriginURL = st.probe.OriginURL
 				}
 				if g.sig.OriginHost == "" {
 					g.sig.OriginHost = st.probe.OriginHost

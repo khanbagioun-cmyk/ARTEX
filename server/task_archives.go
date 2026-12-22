@@ -213,9 +213,14 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	if snapshot.ExplorationID != task.ExplorationID {
 		return errors.New("the task's exploration record changed during the archive snapshot")
 	}
-	if s.m.traffic != nil && len(snapshot.Hosts) > 0 {
+	if s.m.traffic != nil {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "snapshot_traffic", 38)
-		trafficCount, err := s.m.traffic.ExportHosts(snapshot.Hosts, filepath.Join(fileStage.payload, "traffic"))
+		releaseRecording, err := s.m.traffic.HoldTaskArchiveRecording(job.TaskID, snapshot.Hosts)
+		if err != nil {
+			return err
+		}
+		defer releaseRecording()
+		trafficCount, err := s.m.traffic.ExportTaskArchive(job.TaskID, snapshot.Hosts, filepath.Join(fileStage.payload, "traffic"))
 		if err != nil {
 			return err
 		}
@@ -256,7 +261,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		}
 	}
 	var trafficStage *traffic.HostDeleteStage
-	if s.m.traffic != nil && len(snapshot.ExclusiveHosts) > 0 {
+	if s.m.traffic != nil {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "compact_traffic", 68)
 		trafficStage, err = s.m.traffic.StageDeleteHostsExactForArchive(snapshot.ExclusiveHosts, job.ID, job.TaskID)
 		if err != nil {
@@ -301,9 +306,40 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	return nil
 }
 
+func recoverPendingArchiveTraffic(tr *traffic.Traffic, pg *pgdb.DB) error {
+	if tr == nil {
+		return nil
+	}
+	return tr.RecoverHostDeleteStages(func(archiveID, taskID int64) (bool, error) {
+		if archiveID <= 0 || taskID <= 0 {
+			return false, errors.New("archived traffic staging log is missing archive or task ID")
+		}
+		archive, err := pg.GetTaskArchive(archiveID)
+		if err != nil {
+			return false, err
+		}
+		if archive == nil || archive.TaskID != taskID || archive.ArchivePath == "" || archive.SHA256 == "" {
+			return false, nil
+		}
+		task, err := pg.GetTask(taskID)
+		if err != nil {
+			return false, err
+		}
+		// An archived task with no live task record needs committed deletion.
+		// A restored task is live again, so its staged trees must be put back.
+		return task == nil, nil
+	})
+}
+
 func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if err := s.validateStoredArchive(job.ArchivePath); err != nil {
 		return err
+	}
+	// A failed archive commit leaves recording closed until its journal resolves.
+	// Do this before importing/loading a restored task so it cannot appear live
+	// while task-owned recording remains disabled. Failure leaves the job pending.
+	if err := recoverPendingArchiveTraffic(s.m.traffic, s.m.pg); err != nil {
+		return fmt.Errorf("recover pending traffic archives before restore: %w", err)
 	}
 	// A prior attempt may have committed PostgreSQL and files, then failed only
 	// while consuming the package. Finish that cleanup without replaying rows.

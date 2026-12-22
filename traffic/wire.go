@@ -69,8 +69,17 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	respHeader := rawHeadHeader(w.ResponseHead)
 	reqView := wireBodyView(reqHeader, w.RequestBody)
 	respView := wireBodyView(respHeader, w.ResponseBody)
+	storedTaskID := taskID
+	if w.Incomplete {
+		// Diagnostic-only partial captures are stored without task ownership.
+		storedTaskID = ""
+	}
 
 	t.wmu.Lock()
+	if err := t.archiveRecordingError(storedTaskID, u.Hostname()); err != nil {
+		t.wmu.Unlock()
+		return "", err
+	}
 	now := time.Now()
 	id := t.newExchangeID(now)
 	reqB := t.spill(w.RequestBody, reqHeader.Get("Content-Type"))
@@ -91,13 +100,6 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	wireErr := strings.TrimSpace(w.Error)
 	if len(wireErr) > 1024 {
 		wireErr = wireErr[:1024]
-	}
-	storedTaskID := taskID
-	if incomplete != 0 {
-		// Diagnostic-only partial capture: leave it unowned so both the
-		// current reader and a pre-incomplete-aware reader refuse to treat
-		// its id as task coverage evidence after a rollback.
-		storedTaskID = ""
 	}
 	var job *ftsJob
 	tx, err := t.db.Begin()
@@ -382,8 +384,8 @@ func wireObserverViews(u *url.URL, method, reqHead string, reqBody []byte, respH
 		respHeader.Add(h.Name, h.Value)
 	}
 	return requestView{
-			method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
-		}, responseView{
-			status: status, header: respHeader, body: respBody,
-		}, true
+		method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
+	}, responseView{
+		status: status, header: respHeader, body: respBody,
+	}, true
 }
