@@ -258,7 +258,8 @@ RUN set -eux; \
 ARG BBOT_VERSION=3.1.0
 COPY requirements-bbot.lock /tmp/requirements-bbot.lock
 COPY requirements-bbot-meteorjson.lock /tmp/requirements-bbot-meteorjson.lock
-# arm64: bbot's Chrome and retirejs's Node are x86-64; use native builds.
+# arm64: BBOT's common Chromium and retirejs's Node downloads are x86-64;
+# install native Chromium and skip only gowitness's redundant Chromium download.
 RUN set -eux; \
     python -m venv /opt/bbot; \
     /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
@@ -272,6 +273,10 @@ RUN set -eux; \
       rm -rf /var/lib/apt/lists/*; \
       bbot_dir="$(/opt/bbot/bin/python -c 'import bbot, os; print(os.path.dirname(bbot.__file__))')"; \
       sed -i 's/linux-x64/linux-arm64/g' "$bbot_dir/modules/retirejs.py"; \
+      grep -Fqx '    deps_common = ["chromium"]' "$bbot_dir/modules/gowitness.py"; \
+      sed -i 's/^    deps_common = \["chromium"\]$/    deps_common = []/' "$bbot_dir/modules/gowitness.py"; \
+      grep -Fqx '    deps_common = []' "$bbot_dir/modules/gowitness.py"; \
+      chromium --version; \
     fi; \
     bbot -y --install-all-deps; \
     if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
