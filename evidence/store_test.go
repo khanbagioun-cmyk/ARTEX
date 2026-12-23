@@ -84,6 +84,44 @@ func seedExchange(t *testing.T, s *Store, taskID int64, id string, body []byte, 
 	}
 }
 
+func TestTruncatedReplayEvidenceBinding(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	body := []byte("capped-prefix")
+	id, err := s.Traffic.RecordReplay(traffic.ReplayExchange{
+		TaskID: in.TaskID, Method: "GET", URL: "https://fixture.local/capped", Status: 200, ContentType: "text/plain",
+		ReqHead: "GET /capped HTTP/1.1\n", RespHead: "HTTP/1.1 200 OK\n",
+		Response: body, ResponseLen: 100, ResponseTruncated: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := s.Record(context.Background(), in, []db.TrafficRef{{TrafficID: id, Role: "proof"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := record.Traffic.Bindings[0].Snapshot
+	if !snapshot.ResponseTruncated || snapshot.RespLen != int64(len(body)) || snapshot.ResponseOriginalLen != 100 {
+		t.Fatalf("truncated replay snapshot = %+v", snapshot)
+	}
+	stored, err := s.DB.GetFindingTraffic(context.Background(), record.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted := stored.Bindings[0].Snapshot
+	if !persisted.ResponseTruncated || persisted.RespLen != int64(len(body)) || persisted.ResponseOriginalLen != 100 {
+		t.Fatalf("persisted truncated replay snapshot = %+v", persisted)
+	}
+	f, size, err := s.OpenBody(snapshot, "response")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got, err := io.ReadAll(f)
+	if err != nil || size != int64(len(body)) || !bytes.Equal(got, body) {
+		t.Fatalf("stored truncated response size=%d body=%q err=%v", size, got, err)
+	}
+}
+
 func TestEvidenceBindingLifecycle(t *testing.T) {
 	s, in, _ := evidenceFixture(t)
 	ctx := context.Background()

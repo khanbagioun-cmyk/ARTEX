@@ -1349,9 +1349,13 @@ CREATE TABLE IF NOT EXISTS traffic_evidence_snapshots (
     resp_hash TEXT NOT NULL,
     req_len BIGINT NOT NULL,
     resp_len BIGINT NOT NULL,
+    response_original_len BIGINT NOT NULL DEFAULT 0,
+    response_truncated BOOLEAN NOT NULL DEFAULT false,
     unreferenced_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS response_original_len BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS response_truncated BOOLEAN NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS finding_traffic_bindings (
     id BIGSERIAL PRIMARY KEY,
     finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,

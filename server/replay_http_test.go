@@ -71,6 +71,65 @@ func replayResultID(t *testing.T, output string) string {
 	return result.ExchangeID
 }
 
+func TestTrafficReplayResponseLimitPersistsTruncation(t *testing.T) {
+	const originLen = maxReplayResponseBytes + 17
+	for _, declared := range []bool{true, false} {
+		t.Run(fmt.Sprintf("content_length_declared_%t", declared), func(t *testing.T) {
+			f := newReplayTestFixture(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if declared {
+					w.Header().Set("Content-Length", fmt.Sprint(originLen))
+				}
+				_, _ = w.Write(bytes.Repeat([]byte("x"), originLen))
+			}))
+			defer srv.Close()
+
+			out, isErr := f.call(t, replayTaskContext(11), map[string]any{"actor": "alice", "session": "s", "url": srv.URL})
+			if isErr {
+				t.Fatal(out)
+			}
+			var result struct {
+				ResponseLen int  `json:"response_bytes"`
+				Truncated   bool `json:"response_truncated"`
+			}
+			if err := json.Unmarshal([]byte(out), &result); err != nil || !result.Truncated {
+				t.Fatalf("oversized replay result = %+v, decode err=%v", result, err)
+			}
+			wantOriginLen := maxReplayResponseBytes + 1 // observed lower bound for an unknown length
+			if declared {
+				wantOriginLen = originLen
+			}
+			if result.ResponseLen != wantOriginLen {
+				t.Fatalf("responseLen=%d, want %d", result.ResponseLen, wantOriginLen)
+			}
+
+			id := replayResultID(t, out)
+			meta, err := f.store.Meta(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !meta.ResponseTruncated || meta.RespLen != wantOriginLen {
+				t.Fatalf("persisted replay metadata = %+v, want truncated with origin length %d", meta, wantOriginLen)
+			}
+			if err := f.store.ReadEvidence(context.Background(), []string{id}, func(e traffic.EvidenceExchange) error {
+				prefix, err := io.ReadAll(e.Response)
+				if err != nil {
+					return err
+				}
+				if !e.ResponseTruncated || e.ResponseOriginalLen != int64(wantOriginLen) || e.RespLen != maxReplayResponseBytes {
+					t.Fatalf("evidence lengths = stored:%d original:%d truncated:%t", e.RespLen, e.ResponseOriginalLen, e.ResponseTruncated)
+				}
+				if len(prefix) != maxReplayResponseBytes {
+					t.Fatalf("evidence prefix length=%d", len(prefix))
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 type observedReplayRequest struct {
 	Method string
 	URI    string

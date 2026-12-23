@@ -27,6 +27,8 @@ type EvidenceExchange struct {
 	Status                       int
 	ReqHead, RespHead            string
 	ReqLen, RespLen              int64
+	ResponseOriginalLen          int64
+	ResponseTruncated            bool
 	ReqHash, RespHash            string
 	Request, Response            io.Reader
 }
@@ -90,8 +92,8 @@ func (t *Traffic) ReadEvidence(ctx context.Context, ids []string, consume func(E
 func (t *Traffic) readEvidence(id string, consume func(EvidenceExchange) error) error {
 	e := EvidenceExchange{ID: id}
 	var legacy string
-	if err := t.db.QueryRow(`SELECT ts,COALESCE(duration_ms,0),url,method,status,content_type,req_len,resp_len,path FROM exchanges WHERE id=?`, id).
-		Scan(&e.TS, &e.DurationMs, &e.URL, &e.Method, &e.Status, &e.ContentType, &e.ReqLen, &e.RespLen, &legacy); err != nil {
+	if err := t.db.QueryRow(`SELECT ts,COALESCE(duration_ms,0),url,method,status,content_type,req_len,resp_len,response_truncated,path FROM exchanges WHERE id=?`, id).
+		Scan(&e.TS, &e.DurationMs, &e.URL, &e.Method, &e.Status, &e.ContentType, &e.ReqLen, &e.RespLen, &e.ResponseTruncated, &legacy); err != nil {
 		return err
 	}
 	var req, resp []byte
@@ -136,14 +138,20 @@ func (t *Traffic) readEvidence(id string, consume func(EvidenceExchange) error) 
 		e.Request = f
 		e.ReqHash = reqBlob.String
 	}
+	respStoredLen := int64(len(resp))
 	if respBlob.Valid && respBlob.String != "" {
-		f, _, err := t.Blob(respBlob.String)
+		f, size, err := t.Blob(respBlob.String)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
 		e.Response = f
 		e.RespHash = respBlob.String
+		respStoredLen = size
+	}
+	if e.ResponseTruncated {
+		e.ResponseOriginalLen = e.RespLen
+		e.RespLen = respStoredLen
 	}
 	return consume(e)
 }

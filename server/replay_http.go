@@ -302,6 +302,11 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 		respBody = respBody[:maxReplayResponseBytes]
 	}
 	respLen := len(respBody)
+	if truncated {
+		// Unknown-length bodies retain a durable lower bound: the cap proves
+		// only stored bytes, while the extra read proves one more origin byte.
+		respLen++
+	}
 	if resp.ContentLength > int64(respLen) {
 		respLen = int(resp.ContentLength)
 	}
@@ -319,7 +324,7 @@ func (s *Server) runTrafficReplay(ctx context.Context, raw json.RawMessage, tc *
 		exchangeID, err = s.m.traffic.RecordReplay(traffic.ReplayExchange{
 			TaskID: owner.TaskID, Method: req.Method, URL: u.String(), Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"),
 			ReqHead: replayRequestHead(evidenceReq, len(req.Body)), RespHead: replayResponseHead(resp),
-			Request: req.Body, Response: respBody, RequestLen: len(req.Body), ResponseLen: respLen,
+			Request: req.Body, Response: respBody, RequestLen: len(req.Body), ResponseLen: respLen, ResponseTruncated: truncated,
 		})
 		if err != nil {
 			return actool.Errorf("replay completed but evidence recording failed")

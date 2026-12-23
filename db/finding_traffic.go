@@ -120,22 +120,24 @@ func CallbackReceipt(rawURL string, status int) bool {
 }
 
 type TrafficEvidenceSnapshot struct {
-	ID              string    `json:"id"`
-	SourceTrafficID string    `json:"source_traffic_id"`
-	CapturedAt      int64     `json:"captured_at"`
-	URL             string    `json:"url"`
-	Method          string    `json:"method"`
-	Status          int       `json:"status"`
-	ContentType     string    `json:"content_type"`
-	ReqHead         string    `json:"req_head,omitempty"`
-	RespHead        string    `json:"resp_head,omitempty"`
-	ReqHash         string    `json:"req_hash"`
-	RespHash        string    `json:"resp_hash"`
-	ReqLen          int64     `json:"req_len"`
-	RespLen         int64     `json:"resp_len"`
-	Rewritten       bool      `json:"rewritten,omitempty"`
-	RewriteRuleIDs  []int64   `json:"rewrite_rule_ids,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
+	ID                  string    `json:"id"`
+	SourceTrafficID     string    `json:"source_traffic_id"`
+	CapturedAt          int64     `json:"captured_at"`
+	URL                 string    `json:"url"`
+	Method              string    `json:"method"`
+	Status              int       `json:"status"`
+	ContentType         string    `json:"content_type"`
+	ReqHead             string    `json:"req_head,omitempty"`
+	RespHead            string    `json:"resp_head,omitempty"`
+	ReqHash             string    `json:"req_hash"`
+	RespHash            string    `json:"resp_hash"`
+	ReqLen              int64     `json:"req_len"`
+	RespLen             int64     `json:"resp_len"`
+	ResponseOriginalLen int64     `json:"response_original_len,omitempty"`
+	ResponseTruncated   bool      `json:"response_truncated,omitempty"`
+	Rewritten           bool      `json:"rewritten,omitempty"`
+	RewriteRuleIDs      []int64   `json:"rewrite_rule_ids,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
 }
 
 type FindingTrafficBinding struct {
@@ -258,6 +260,9 @@ func LockFindingEvidenceTx(tx *sql.Tx, findingID int64, version *int64) error {
 }
 
 func InsertEvidenceSnapshotTx(tx *sql.Tx, s TrafficEvidenceSnapshot) error {
+	if s.ResponseOriginalLen < 0 || (!s.ResponseTruncated && s.ResponseOriginalLen != 0) || (s.ResponseTruncated && s.ResponseOriginalLen < s.RespLen) {
+		return errors.New("invalid truncated response metadata")
+	}
 	if s.ID != TrafficSnapshotID(s) {
 		return errors.New("evidence snapshot metadata hash mismatch")
 	}
@@ -278,9 +283,9 @@ func InsertEvidenceSnapshotTx(tx *sql.Tx, s TrafficEvidenceSnapshot) error {
 		return err
 	}
 	_, err = tx.Exec(`INSERT INTO traffic_evidence_snapshots
-(id,source_traffic_id,captured_at,url,method,status,content_type,req_head,resp_head,req_hash,resp_hash,req_len,resp_len,created_at,rewritten,rewrite_rule_ids)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::bigint[]) ON CONFLICT(id) DO NOTHING`,
-		s.ID, s.SourceTrafficID, s.CapturedAt, s.URL, s.Method, s.Status, s.ContentType, reqHead, respHead, s.ReqHash, s.RespHash, s.ReqLen, s.RespLen, s.CreatedAt, s.Rewritten, formatBigintArray(s.RewriteRuleIDs))
+(id,source_traffic_id,captured_at,url,method,status,content_type,req_head,resp_head,req_hash,resp_hash,req_len,resp_len,response_original_len,response_truncated,created_at,rewritten,rewrite_rule_ids)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::bigint[]) ON CONFLICT(id) DO NOTHING`,
+		s.ID, s.SourceTrafficID, s.CapturedAt, s.URL, s.Method, s.Status, s.ContentType, reqHead, respHead, s.ReqHash, s.RespHash, s.ReqLen, s.RespLen, s.ResponseOriginalLen, s.ResponseTruncated, s.CreatedAt, s.Rewritten, formatBigintArray(s.RewriteRuleIDs))
 	return err
 }
 

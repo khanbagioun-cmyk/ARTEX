@@ -199,7 +199,8 @@ func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef,
 			return err
 		}
 		v := db.TrafficEvidenceSnapshot{SourceTrafficID: e.ID, CapturedAt: e.TS, URL: e.URL, Method: e.Method, Status: e.Status, ContentType: e.ContentType,
-			ReqHead: e.ReqHead, RespHead: e.RespHead, ReqHash: rh, RespHash: ph, ReqLen: e.ReqLen, RespLen: e.RespLen}
+			ReqHead: e.ReqHead, RespHead: e.RespHead, ReqHash: rh, RespHash: ph, ReqLen: e.ReqLen, RespLen: e.RespLen,
+			ResponseOriginalLen: e.ResponseOriginalLen, ResponseTruncated: e.ResponseTruncated}
 		// Raw wire bytes: normalize once here so the ID, the stored row and every
 		// downstream consumer (archive, API responses) all see the same text.
 		v = v.Normalize()

@@ -34,25 +34,26 @@ type ArchiveSnapshot struct {
 }
 
 type ArchiveExchange struct {
-	ID             string  `json:"id"`
-	TS             int64   `json:"ts"`
-	Host           string  `json:"host"`
-	Method         string  `json:"method"`
-	URLTemplate    string  `json:"url_template"`
-	URL            string  `json:"url"`
-	Status         int     `json:"status"`
-	ContentType    string  `json:"content_type"`
-	ReqLen         int     `json:"req_len"`
-	RespLen        int     `json:"resp_len"`
-	ReqHead        string  `json:"req_head"`
-	ReqBody        []byte  `json:"req_body,omitempty"`
-	ReqBlob        string  `json:"req_blob,omitempty"`
-	RespHead       string  `json:"resp_head"`
-	RespBody       []byte  `json:"resp_body,omitempty"`
-	RespBlob       string  `json:"resp_blob,omitempty"`
-	TaskID         string  `json:"task_id,omitempty"`
-	Rewritten      bool    `json:"rewritten,omitempty"`
-	RewriteRuleIDs []int64 `json:"rewrite_rule_ids,omitempty"`
+	ID                string  `json:"id"`
+	TS                int64   `json:"ts"`
+	Host              string  `json:"host"`
+	Method            string  `json:"method"`
+	URLTemplate       string  `json:"url_template"`
+	URL               string  `json:"url"`
+	Status            int     `json:"status"`
+	ContentType       string  `json:"content_type"`
+	ReqLen            int     `json:"req_len"`
+	RespLen           int     `json:"resp_len"`
+	ResponseTruncated bool    `json:"response_truncated,omitempty"`
+	ReqHead           string  `json:"req_head"`
+	ReqBody           []byte  `json:"req_body,omitempty"`
+	ReqBlob           string  `json:"req_blob,omitempty"`
+	RespHead          string  `json:"resp_head"`
+	RespBody          []byte  `json:"resp_body,omitempty"`
+	RespBlob          string  `json:"resp_blob,omitempty"`
+	TaskID            string  `json:"task_id,omitempty"`
+	Rewritten         bool    `json:"rewritten,omitempty"`
+	RewriteRuleIDs    []int64 `json:"rewrite_rule_ids,omitempty"`
 }
 
 // ExportHosts writes an exact-host snapshot to dir. It holds the traffic writer
@@ -102,7 +103,7 @@ func (t *Traffic) exportTaskArchive(taskID int64, hosts []string, dir string) (i
 	// Keep a single cursor even with a one-connection pool. Aggregate the
 	// trace separately so multiple applied rules never duplicate large bodies.
 	// No applied rows give SQL NULL, while applied hooks alone give JSON [].
-	rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,COALESCE(e.task_id,''),
+	rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.response_truncated,e.path,COALESCE(e.task_id,''),
   b.id IS NOT NULL, COALESCE(b.req_head,''), b.req_body, COALESCE(b.req_blob,''),
   COALESCE(b.resp_head,''), b.resp_body, COALESCE(b.resp_blob,''),
   (SELECT json_group_array(DISTINCT r.rule_id ORDER BY r.rule_id) FILTER (WHERE r.rule_id IS NOT NULL)
@@ -121,7 +122,7 @@ WHERE `+where, args...)
 		var hasBody bool
 		var ruleIDs sql.RawBytes
 		if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
-			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath, &item.TaskID,
+			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &item.ResponseTruncated, &legacyPath, &item.TaskID,
 			&hasBody, &item.ReqHead, &item.ReqBody, &item.ReqBlob,
 			&item.RespHead, &item.RespBody, &item.RespBlob, &ruleIDs); err != nil {
 			return 0, err
@@ -283,9 +284,9 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	defer tx.Rollback() //nolint:errcheck
 	var imported int64
 	for _, item := range snapshot.Exchanges {
-		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
-			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, item.TaskID)
+		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,response_truncated,path,task_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,'',?)`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
+			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, item.ResponseTruncated, item.TaskID)
 		if err != nil {
 			return imported, err
 		}

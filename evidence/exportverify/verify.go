@@ -624,26 +624,28 @@ func checkRendered(e *zip.File, file, head, wantHash string, wantLen int64, fail
 // snapshot mirrors db.TrafficEvidenceSnapshot field for field, in order, with
 // the same JSON tags: the snapshot ID is a hash of this encoding.
 type snapshot struct {
-	ID              string    `json:"id"`
-	SourceTrafficID string    `json:"source_traffic_id"`
-	CapturedAt      int64     `json:"captured_at"`
-	URL             string    `json:"url"`
-	Method          string    `json:"method"`
-	Status          int       `json:"status"`
-	ContentType     string    `json:"content_type"`
-	ReqHead         string    `json:"req_head,omitempty"`
-	RespHead        string    `json:"resp_head,omitempty"`
-	ReqHash         string    `json:"req_hash"`
-	RespHash        string    `json:"resp_hash"`
-	ReqLen          int64     `json:"req_len"`
-	RespLen         int64     `json:"resp_len"`
-	Rewritten       bool      `json:"rewritten,omitempty"`
-	RewriteRuleIDs  []int64   `json:"rewrite_rule_ids,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
+	ID                  string    `json:"id"`
+	SourceTrafficID     string    `json:"source_traffic_id"`
+	CapturedAt          int64     `json:"captured_at"`
+	URL                 string    `json:"url"`
+	Method              string    `json:"method"`
+	Status              int       `json:"status"`
+	ContentType         string    `json:"content_type"`
+	ReqHead             string    `json:"req_head,omitempty"`
+	RespHead            string    `json:"resp_head,omitempty"`
+	ReqHash             string    `json:"req_hash"`
+	RespHash            string    `json:"resp_hash"`
+	ReqLen              int64     `json:"req_len"`
+	RespLen             int64     `json:"resp_len"`
+	ResponseOriginalLen int64     `json:"response_original_len,omitempty"`
+	ResponseTruncated   bool      `json:"response_truncated,omitempty"`
+	Rewritten           bool      `json:"rewritten,omitempty"`
+	RewriteRuleIDs      []int64   `json:"rewrite_rule_ids,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
 }
 
 var snapshotKeys = []string{"id", "source_traffic_id", "captured_at", "url", "method", "status", "content_type",
-	"req_head", "resp_head", "req_hash", "resp_hash", "req_len", "resp_len", "rewritten", "rewrite_rule_ids", "created_at"}
+	"req_head", "resp_head", "req_hash", "resp_hash", "req_len", "resp_len", "response_original_len", "response_truncated", "rewritten", "rewrite_rule_ids", "created_at"}
 
 var snapshotRequired = []string{"id", "req_hash", "resp_hash", "req_len", "resp_len"}
 
@@ -700,8 +702,14 @@ func parseManifest(raw []byte) (manifest, error) {
 	if !isSHA256Hex(s.ReqHash) || !isSHA256Hex(s.RespHash) {
 		return m, errors.New("snapshot body hashes must be 64 lowercase hexadecimal digits")
 	}
-	if s.ReqLen < 0 || s.RespLen < 0 {
+	if s.ReqLen < 0 || s.RespLen < 0 || s.ResponseOriginalLen < 0 {
 		return m, errors.New("snapshot body lengths must not be negative")
+	}
+	if !s.ResponseTruncated && s.ResponseOriginalLen != 0 {
+		return m, errors.New("untruncated snapshot must not declare a separate original response length")
+	}
+	if s.ResponseTruncated && s.ResponseOriginalLen < s.RespLen {
+		return m, errors.New("truncated snapshot original response length is below the stored prefix")
 	}
 	return m, nil
 }

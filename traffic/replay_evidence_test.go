@@ -6,6 +6,66 @@ import (
 	"testing"
 )
 
+func TestReplayResponseTruncationSurvivesArchiveRoundTrip(t *testing.T) {
+	tr, _ := openTraffic(t)
+	id, err := tr.RecordReplay(ReplayExchange{
+		TaskID: 42, Method: "GET", URL: "https://truncated.example.test/proof", Status: 200, ContentType: "application/octet-stream",
+		ReqHead: "GET /proof HTTP/1.1\n", RespHead: "HTTP/1.1 200 OK\n",
+		Response: []byte("prefix"), ResponseLen: 100, ResponseTruncated: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := tr.Meta(id)
+	if err != nil || !meta.ResponseTruncated || meta.RespLen != 100 {
+		t.Fatalf("recorded replay metadata = %+v, err=%v", meta, err)
+	}
+	search := scopedTrafficTool(t, tr.ScopedTools(func(context.Context) []int64 { return []int64{42} }), "traffic_search")
+	if isErr, out := callScopedTrafficTool(t, context.Background(), search, `{"host":"truncated.example.test"}`); isErr || !strings.Contains(out, `"response_truncated":true`) {
+		t.Fatalf("traffic_search dropped replay truncation marker: error=%v out=%q", isErr, out)
+	}
+
+	archive := t.TempDir()
+	if n, err := tr.ExportTaskArchive(42, nil, archive); err != nil || n != 1 {
+		t.Fatalf("archive export count=%d err=%v", n, err)
+	}
+	restored, _ := openTraffic(t)
+	if n, err := restored.ImportArchive(archive); err != nil || n != 1 {
+		t.Fatalf("archive import count=%d err=%v", n, err)
+	}
+	meta, err = restored.Meta(id)
+	if err != nil || !meta.ResponseTruncated || meta.RespLen != 100 {
+		t.Fatalf("restored replay metadata = %+v, err=%v", meta, err)
+	}
+}
+
+func TestUpgradeLegacyReplayTruncationDefaultsFalse(t *testing.T) {
+	dir := t.TempDir()
+	old := openLegacyIndex(t, dir)
+	if _, err := old.Exec(`ALTER TABLE exchanges DROP COLUMN response_truncated`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES('legacy',1,'legacy.example.test','GET','/','https://legacy.example.test/',200,'text/plain',0,2,'')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,resp_head,resp_body) VALUES('legacy','GET /','','HTTP/1.1 200 OK','ok')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	meta, err := tr.Meta("legacy")
+	if err != nil || meta.ResponseTruncated {
+		t.Fatalf("legacy replay metadata = %+v, err=%v", meta, err)
+	}
+}
+
 func TestStageDeleteTaskPreservesSameHostReplayOwnedByOtherTask(t *testing.T) {
 	tr, _ := openTraffic(t)
 	base := ReplayExchange{

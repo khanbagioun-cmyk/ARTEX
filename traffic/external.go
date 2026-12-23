@@ -87,13 +87,13 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 // with a task owner use insertExchangeForTask so their ownership is committed in
 // the same transaction as the bodies, blobs and index entries.
 func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody) error {
-	return t.insertExchangeForTask(id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen, reqHead, reqB, respHead, respB, "")
+	return t.insertExchangeForTask(id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen, reqHead, reqB, respHead, respB, "", false)
 }
 
 // insertExchangeForTask writes the index row, the body row, blob references and
 // the FTS entry inside one transaction. record() and RecordExternal share it so
 // both capture paths stay byte-identical in storage layout.
-func (t *Traffic) insertExchangeForTask(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody, taskID string) error {
+func (t *Traffic) insertExchangeForTask(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody, taskID string, responseTruncated bool) error {
 	tx, err := t.db.Begin()
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
@@ -109,9 +109,9 @@ func (t *Traffic) insertExchangeForTask(id string, ts int64, host, method, urlTe
 	if taskID != "" {
 		owner = taskID
 	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
-		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen, owner)
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,response_truncated,path,task_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,'',?)`,
+		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen, responseTruncated, owner)
 	if err != nil {
 		return fmt.Errorf("writing index: %w", err)
 	}
