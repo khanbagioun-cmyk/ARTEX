@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
   content_type TEXT,
   req_len      INTEGER,
   resp_len     INTEGER,
+  response_truncated INTEGER NOT NULL DEFAULT 0,
   path         TEXT,
   task_id      TEXT NOT NULL DEFAULT '',
   duration_ms  INTEGER NOT NULL DEFAULT 0,
@@ -720,7 +721,7 @@ func ensureExchangesWireStateColumns(ctx context.Context, conn *sql.Conn) error 
 	if err != nil {
 		return err
 	}
-	hasIncomplete, hasError := false, false
+	hasIncomplete, hasError, hasResponseTruncated := false, false, false
 	for rows.Next() {
 		var cid int
 		var name, ctype string
@@ -736,6 +737,8 @@ func ensureExchangesWireStateColumns(ctx context.Context, conn *sql.Conn) error 
 			hasIncomplete = true
 		case "wire_error":
 			hasError = true
+		case "response_truncated":
+			hasResponseTruncated = true
 		}
 	}
 	rows.Close()
@@ -749,6 +752,11 @@ func ensureExchangesWireStateColumns(ctx context.Context, conn *sql.Conn) error 
 	}
 	if !hasError {
 		if _, err := conn.ExecContext(ctx, `ALTER TABLE exchanges ADD COLUMN wire_error TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasResponseTruncated {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE exchanges ADD COLUMN response_truncated INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
 	}
@@ -1657,16 +1665,17 @@ func clampBlobRange(offset, length, size int64) (off, n int64, empty bool) {
 
 // ExchangeMeta is one row of the index (returned by Search and Page).
 type ExchangeMeta struct {
-	ID          string `json:"id"`
-	TS          int64  `json:"ts"`
-	Host        string `json:"host"`
-	Method      string `json:"method"`
-	URLTemplate string `json:"url_template"`
-	URL         string `json:"url"`
-	Status      int    `json:"status"`
-	ContentType string `json:"content_type"`
-	RespLen     int    `json:"resp_len"`
-	Path        string `json:"path"`
+	ID                string `json:"id"`
+	TS                int64  `json:"ts"`
+	Host              string `json:"host"`
+	Method            string `json:"method"`
+	URLTemplate       string `json:"url_template"`
+	URL               string `json:"url"`
+	Status            int    `json:"status"`
+	ContentType       string `json:"content_type"`
+	RespLen           int    `json:"resp_len"`
+	ResponseTruncated bool   `json:"response_truncated,omitempty"`
+	Path              string `json:"path"`
 	// TaskID names the sandbox task the capture chain recorded the exchange
 	// for; empty for panel traffic.
 	TaskID    string `json:"task_id,omitempty"`
@@ -1680,7 +1689,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	if size <= 0 || size > 500 {
 		size = 100
 	}
-	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + ` FROM exchanges`
+	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,response_truncated,path,` + rewrittenExistsSQL + ` FROM exchanges`
 	args := []any{}
 	if host != "" {
 		q += ` WHERE host=?`
@@ -1696,7 +1705,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	var out []ExchangeMeta
 	for rows.Next() {
 		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten); err != nil {
+		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.ResponseTruncated, &m.Path, &m.Rewritten); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -2012,7 +2021,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
 	// total and pagination stable even when the sort column has many ties.
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,` + rewrittenExistsSQL + ` FROM exchanges` +
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,response_truncated,path,task_id,` + rewrittenExistsSQL + ` FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
@@ -2022,7 +2031,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	defer rs.Close()
 	for rs.Next() {
 		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.TaskID, &m.Rewritten); err != nil {
+		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.ResponseTruncated, &m.Path, &m.TaskID, &m.Rewritten); err != nil {
 			return nil, 0, err
 		}
 		rows = append(rows, m)
@@ -2036,8 +2045,8 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 // when it was captured.
 func (t *Traffic) Meta(id string) (ExchangeMeta, error) {
 	var m ExchangeMeta
-	err := t.db.QueryRow(`SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,`+rewrittenExistsSQL+` FROM exchanges WHERE id=?`, id).
-		Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.TaskID, &m.Rewritten)
+	err := t.db.QueryRow(`SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,response_truncated,path,task_id,`+rewrittenExistsSQL+` FROM exchanges WHERE id=?`, id).
+		Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.ResponseTruncated, &m.Path, &m.TaskID, &m.Rewritten)
 	if err != nil {
 		return ExchangeMeta{}, err
 	}
@@ -3237,7 +3246,7 @@ func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit
 	if page < 0 {
 		page = 0
 	}
-	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE 1=1`
+	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,response_truncated,path FROM exchanges WHERE 1=1`
 	args := []any{}
 	if host != "" {
 		hostName, port, err := normalizeSearchHost(host)
@@ -3282,7 +3291,7 @@ func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit
 	var out []ExchangeMeta
 	for rows.Next() {
 		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.ResponseTruncated, &m.Path); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -3382,15 +3391,16 @@ func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 			}
 			// Trimmed to a minimal index: only the fields needed to locate records + status/length, with no response content.
 			type liteRow struct {
-				ID      string `json:"id"`
-				Method  string `json:"method"`
-				URL     string `json:"url"`
-				Status  int    `json:"status"`
-				RespLen int    `json:"resp_len"`
+				ID                string `json:"id"`
+				Method            string `json:"method"`
+				URL               string `json:"url"`
+				Status            int    `json:"status"`
+				RespLen           int    `json:"resp_len"`
+				ResponseTruncated bool   `json:"response_truncated,omitempty"`
 			}
 			lite := make([]liteRow, 0, len(rows))
 			for _, r := range rows {
-				lite = append(lite, liteRow{ID: r.ID, Method: r.Method, URL: r.URL, Status: r.Status, RespLen: r.RespLen})
+				lite = append(lite, liteRow{ID: r.ID, Method: r.Method, URL: r.URL, Status: r.Status, RespLen: r.RespLen, ResponseTruncated: r.ResponseTruncated})
 			}
 			b, _ := json.Marshal(lite)
 			return actool.Text(string(b)), nil

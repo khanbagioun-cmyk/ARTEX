@@ -28,6 +28,10 @@ type ReplayExchange struct {
 	Response    []byte
 	RequestLen  int
 	ResponseLen int
+	// ResponseTruncated records that Response is a prefix of the origin body.
+	// ResponseLen remains the declared length when known, or the observed lower
+	// bound when the body was capped before EOF.
+	ResponseTruncated bool
 }
 
 // RecordReplay stores one completed replay through the existing spill/blob/index
@@ -78,7 +82,7 @@ func (t *Traffic) RecordReplay(e ReplayExchange) (string, error) {
 	now := time.Now()
 	id := t.newExchangeID(now)
 	if err := t.insertExchangeForTask(id, now.Unix(), u.Hostname(), method, db.TemplatePath(u.EscapedPath()), u.String(), status, e.ContentType,
-		reqLen, respLen, e.ReqHead, reqB, e.RespHead, respB, taskID); err != nil {
+		reqLen, respLen, e.ReqHead, reqB, e.RespHead, respB, taskID, e.ResponseTruncated); err != nil {
 		return "", fmt.Errorf("record replay exchange: %w", err)
 	}
 	// Direct replay sends bypass the capture observer. Index only after the
