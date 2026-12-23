@@ -77,8 +77,13 @@ access controls.
 
 Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): there are
 no down migrations. An older binary refuses to start against a database that has a
-migration it does not ship. To roll back an upgrade, take a dump before upgrading,
-then restore that dump into an empty database and start the previous release.
+migration it does not ship. To roll back an upgrade, take a matching backup of
+PostgreSQL and the Traffic data directory (including `_delete_staging`) before
+upgrading. Restore both into empty locations before starting the previous release;
+a database dump alone is not a complete rollback. Alternatively, resolve every
+pending Traffic stage using a release that understands its journal before restoring
+and starting the older release. Never start against an unsupported journal or
+manually delete staging journals.
 
 When rehearsing a restore with v0.7.0, keep the ARTEX server stopped if the restored
 tasks and integrations must stay idle. This release has no read-only console mode.

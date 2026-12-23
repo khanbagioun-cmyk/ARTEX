@@ -323,6 +323,9 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	if err := t.archiveRecordingError(taskID, host); err != nil {
+		return "", &recordError{"archive recording closed", err}
+	}
 	reqB := t.spill(rq.body, rq.header.Get("Content-Type"))
 	trace := t.spillTrace(lines)
 	tx, err := t.db.Begin()

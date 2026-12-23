@@ -283,6 +283,7 @@ type Manager struct {
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
+	replays     *replayRegistry        // process-local replay templates and selected cookies
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
@@ -564,7 +565,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	m := &Manager{
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
-		taskUserAgents: cfg.TaskUserAgents,
+		taskUserAgents: cfg.TaskUserAgents, replays: newReplayRegistry(),
 	}
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.
@@ -587,26 +588,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		if err != nil {
 			log.Printf("[traffic] disabled: %v", err)
 		} else {
-			err = tr.RecoverHostDeleteStages(func(archiveID int64, taskID int64) (bool, error) {
-				if archiveID <= 0 || taskID <= 0 {
-					return false, errors.New("archived traffic staging log is missing archive or task ID")
-				}
-				archive, archErr := pg.GetTaskArchive(archiveID)
-				if archErr != nil {
-					return false, archErr
-				}
-				if archive == nil || archive.TaskID != taskID || archive.ArchivePath == "" || archive.SHA256 == "" {
-					return false, nil
-				}
-				task, taskErr := pg.GetTask(taskID)
-				if taskErr != nil {
-					return false, taskErr
-				}
-				// Committed archives hide the task from GetTask while recording
-				// the stored archive path and checksum. A restored task is visible
-				// again and needs any leftover staged traffic put back.
-				return task == nil, nil
-			})
+			err = recoverPendingArchiveTraffic(tr, pg)
 			if err != nil {
 				_ = tr.Close()
 				_ = pg.Close()
@@ -1031,6 +1013,27 @@ func encodeJSON(v any) json.RawMessage {
 	return b
 }
 
+func (m *Manager) replaySessions() *replayRegistry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.replays == nil {
+		m.replays = newReplayRegistry()
+	}
+	return m.replays
+}
+
+func (m *Manager) dropReplayTask(taskID string) {
+	if id, err := strconv.ParseInt(taskID, 10, 64); err == nil && id > 0 {
+		m.replaySessions().dropOwner(replayOwner{TaskID: id})
+	}
+}
+
+func (m *Manager) dropReplayConversation(id int64) {
+	if id > 0 {
+		m.replaySessions().dropOwner(replayOwner{ConversationID: strconv.FormatInt(id, 10)})
+	}
+}
+
 // HostTools are runtime host-provided tools added to EVERY agent's base list (via
 // ToolAugment); the tools table then filters them per-agent binding. Currently the
 // traffic tools, gated by the global capture switch: empty when capture is off, so
@@ -1254,6 +1257,9 @@ func (m *Manager) Close() error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.replays != nil {
+		m.replays.clear()
+	}
 	if m.traffic != nil {
 		m.traffic.Close()
 	}
@@ -2050,9 +2056,10 @@ func (m *Manager) extractLessons(taskID int64) {
 	}
 }
 
-// DeleteTask removes a task and optionally its related global data. Traffic has
-// no task-id column, so related exchanges are resolved by exact hosts from the
-// task's asset rows. Files are staged before the database operation; traffic is
+// DeleteTask removes a task and optionally its related global data. Legacy
+// captures are resolved by exact hosts from the task's asset rows; replay and
+// other explicitly owned exchanges are also selected by their server-owned task
+// ID. Files are staged before the database operation; traffic is
 // staged while PostgreSQL excludes asset/anchor writers. Both are restored on a
 // database failure and purged only after its commit.
 func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResult, error) {
@@ -2083,10 +2090,7 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 	var prepare func(pgdb.TaskDeletePreparation) error
 	if opts.DeleteTraffic && m.traffic != nil {
 		prepare = func(p pgdb.TaskDeletePreparation) error {
-			if len(p.TrafficHosts) == 0 {
-				return nil
-			}
-			trafficStage, err = m.traffic.StageDeleteHostsExact(p.TrafficHosts)
+			trafficStage, err = m.traffic.StageDeleteTask(n, p.TrafficHosts)
 			if err != nil {
 				return err
 			}

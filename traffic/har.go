@@ -631,6 +631,9 @@ func sanitizeHARProto(v string) string {
 func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	if err := t.archiveRecordingError("", ex.host); err != nil {
+		return false, err
+	}
 
 	var exists int
 	if err := t.db.QueryRow(`SELECT 1 FROM exchanges WHERE id=?`, ex.id).Scan(&exists); err == nil {
